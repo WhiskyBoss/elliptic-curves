@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>橢圓曲線遊樂場｜點加法・有限體・ECDSA 示範</title>
+<style>
+:root{--bg:#0f1420;--card:#1a2233;--ink:#e8ecf4;--mut:#9aa7bd;--acc:#ffb347;--acc2:#4cc9f0;--acc3:#f72585;--ok:#7bf1a8;--bad:#ff7b7b;--line:#2c3850}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 4px;max-width:980px;margin:auto}h1{font-size:1.55rem;margin:.2em 0}.sub{color:var(--mut)}
+main{max-width:980px;margin:auto;padding:12px 16px 24px;display:grid;gap:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+h2{margin:.1em 0 .5em;font-size:1.15rem}h3{margin:.8em 0 .3em;font-size:1rem}
+canvas{width:100%;height:auto;background:#0b0f18;border:1px solid var(--line);border-radius:10px;touch-action:manipulation}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0}
+label{color:var(--mut);font-size:.92rem}input[type=number],input[type=text],select{background:#0b0f18;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 9px;width:6.5em;font-size:1rem}
+input[type=text]{width:min(100%,22em)}input[type=range]{flex:1;min-width:110px}
+button{background:var(--acc);color:#1a1200;border:0;border-radius:9px;padding:9px 14px;font-size:.98rem;font-weight:600;cursor:pointer}
+button.alt{background:#26324a;color:var(--ink)}button:active{transform:translateY(1px)}
+.out{background:#0b0f18;border:1px solid var(--line);border-radius:10px;padding:10px 12px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,Menlo,monospace;font-size:.92rem;min-height:2.6em}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:.85rem;font-weight:700}
+.badge.ok{background:#12351f;color:var(--ok)}.badge.bad{background:#3d1620;color:var(--bad)}.badge.warn{background:#3a2c10;color:var(--acc)}
+.note{color:var(--mut);font-size:.9rem}.warn-text{color:var(--acc)}
+footer{max-width:980px;margin:auto;padding:0 16px 28px;color:var(--mut);font-size:.88rem}
+.grid-legend span{margin-right:14px}.dot{display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:-1px;margin-right:4px}
+@media(min-width:760px){.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}}
+</style>
+</head>
+<body>
+<header>
+<h1>橢圓曲線遊樂場</h1>
+<p class="sub">y² = x³ + ax + b：在實數上用弦與切線做點加法、在有限體 F<sub>p</sub> 上看群結構，最後用一條小曲線跑完整的 ECDSA 簽章流程。</p>
+</header>
+<main>
+
+<section id="real-sec">
+<h2>① 實數曲線與點加法（弦切法）</h2>
+<div class="row">
+<label>a <input type="number" id="ra" step="0.5" value="-3"></label>
+<input type="range" id="ra-r" min="-8" max="8" step="0.5" value="-3" aria-label="a 滑桿">
+</div>
+<div class="row">
+<label>b <input type="number" id="rb" step="0.5" value="3"></label>
+<input type="range" id="rb-r" min="-8" max="8" step="0.5" value="3" aria-label="b 滑桿">
+</div>
+<div class="row"><span id="disc-badge" class="badge ok"></span><span id="disc-text" class="note"></span></div>
+<canvas id="real-canvas" width="720" height="520"></canvas>
+<p class="note">點按曲線附近即可把點吸附到曲線上：第一次點選 P（橘），第二次點選 Q（藍）；P = Q 時改畫切線（倍點 2P）。弦（或切線）與曲線的第三個交點關於 x 軸鏡射，就是 P + Q（粉紅）。座標為浮點近似，顯示至小數 3 位。</p>
+<div class="row">
+<button id="btn-double" class="alt" type="button">倍點 2P</button>
+<button id="btn-neg" class="alt" type="button">把 Q 設為 −P</button>
+<button id="btn-clear-real" class="alt" type="button">清除點</button>
+</div>
+<div class="out" id="real-out">尚未選點。</div>
+</section>
+
+<section id="fp-sec">
+<h2>② 有限體 F<sub>p</sub> 上的點與群律</h2>
+<div class="row">
+<label>質數 p <input type="number" id="fp-p" value="17" min="5" max="997"></label>
+<label>a <input type="number" id="fp-a" value="2"></label>
+<label>b <input type="number" id="fp-b" value="2"></label>
+<button id="btn-fp-apply" type="button">套用</button>
+</div>
+<div class="row"><span id="fp-badge" class="badge ok"></span><span id="fp-count" class="note"></span></div>
+<canvas id="fp-canvas" width="640" height="640"></canvas>
+<p class="grid-legend note"><span><span class="dot" style="background:#ffb347"></span>P</span><span><span class="dot" style="background:#4cc9f0"></span>Q</span><span><span class="dot" style="background:#f72585"></span>P+Q</span><span>灰點＝曲線上的其他點。點按格點依序選 P、Q（再點一次重新開始）。無窮遠點 𝒪 是單位元素，不在格子上。</span></p>
+<div class="row">
+<label>純量 k <input type="number" id="fp-k" value="5" min="0" max="100000"></label>
+<button id="btn-fp-mul" class="alt" type="button">計算 k·P（double-and-add）</button>
+<button id="btn-fp-order" class="alt" type="button">P 的階</button>
+</div>
+<div class="out" id="fp-out">尚未選點。</div>
+</section>
+
+<section id="ecdsa-sec">
+<h2>③ ECDSA 示範（小參數，僅供教學）</h2>
+<p class="warn-text">⚠️ 這裡用的是 p = 17 的玩具曲線 y² = x³ + 2x + 2、生成元 G = (5, 1)、階 n = 19。私鑰只有 18 種可能，可被瞬間窮舉破解——<strong>絕對不可</strong>用於任何真實簽章。真實 ECDSA（如 secp256k1）用約 2<sup>256</sup> 大小的群與密碼學雜湊函數；本頁的「雜湊」只是把訊息壓成整數的教學用函數，不是安全雜湊。</p>
+<div class="row"><button id="btn-keygen" type="button">產生金鑰對</button><span id="key-out" class="note">尚未產生。</span></div>
+<div class="row"><label>訊息 <input type="text" id="msg" value="你好，橢圓曲線！"></label></div>
+<div class="row">
+<button id="btn-sign" type="button">簽章</button>
+<button id="btn-verify" class="alt" type="button">驗證</button>
+<button id="btn-tamper" class="alt" type="button">竄改訊息後驗證</button>
+</div>
+<div class="out" id="ecdsa-out">先產生金鑰對，再簽章。</div>
+</section>
+
+</main>
+<footer>
+<p>免責聲明：教育用途。本頁所有密碼學參數皆為刻意縮小的教學範例，不安全、不可用於真實系統；實數曲線座標為浮點近似。內容僅供學習橢圓曲線群律與 ECDSA 流程之用。</p>
+</footer>
+
+<script>
+"use strict";
+/* ---------- core math (pure functions, also exposed for tests) ---------- */
+function isPrime(n){if(!Number.isInteger(n)||n<2)return false;if(n%2===0)return n===2;for(let i=3;i*i<=n;i+=2)if(n%i===0)return false;return true;}
+function mod(n,p){return((n%p)+p)%p;}
+function modInv(n,p){n=mod(n,p);if(n===0)throw new Error("0 在 mod "+p+" 下沒有乘法反元素");
+  let[t,nt,r,nr]=[0,1,p,n];while(nr!==0){const q=Math.floor(r/nr);[t,nt]=[nt,t-q*nt];[r,nr]=[nr,r-q*nr];}
+  if(r!==1)throw new Error(n+" 與 "+p+" 不互質，沒有反元素");return mod(t,p);}
+function discriminant(a,b){return -16*(4*a*a*a+27*b*b);}
+function isSingular(a,b){return 4*a*a*a+27*b*b===0;}
+function realY2(a,b,x){return x*x*x+a*x+b;}
+function onRealCurve(a,b,P,eps){if(P===null)return true;eps=eps==null?1e-9:eps;return Math.abs(P.y*P.y-realY2(a,b,P.x))<=eps*(1+Math.abs(realY2(a,b,P.x)));}
+function realNeg(P){return P===null?null:{x:P.x,y:-P.y};}
+function realAdd(a,b,P,Q){
+  if(P===null)return Q; if(Q===null)return P;
+  let lam;
+  if(P.x===Q.x){
+    if(P.y===-Q.y)return null;               /* P + (-P) = O */
+    if(P.y===0)return null;                    /* tangent is vertical */
+    lam=(3*P.x*P.x+a)/(2*P.y);                /* tangent slope (doubling) */
+  }else lam=(Q.y-P.y)/(Q.x-P.x);              /* chord slope */
+  const x3=lam*lam-P.x-Q.x;
+  const y3=lam*(P.x-x3)-P.y;
+  return{x:x3,y:y3};
+}
+function realDouble(a,b,P){return realAdd(a,b,P,P);}
+function fpPoints(p,a,b){a=mod(a,p);b=mod(b,p);const pts=[];
+  for(let x=0;x<p;x++){const rhs=mod(x*x*x+a*x+b,p);
+    for(let y=0;y<p;y++)if(mod(y*y,p)===rhs)pts.push({x:x,y:y});}
+  return pts;}
+function onFpCurve(p,a,b,P){if(P===null)return true;
+  return mod(P.y*P.y,p)===mod(P.x*P.x*P.x+mod(a,p)*P.x+mod(b,p),p);}
+function fpNeg(p,P){return P===null?null:{x:P.x,y:mod(-P.y,p)};}
+function fpAdd(p,a,P,Q){
+  if(P===null)return Q; if(Q===null)return P;
+  a=mod(a,p); let lam;
+  if(P.x===Q.x){
+    if(mod(P.y+Q.y,p)===0)return null;
+    lam=mod((3*P.x*P.x+a)*modInv(2*P.y,p),p);
+  }else lam=mod((Q.y-P.y)*modInv(Q.x-P.x,p),p);
+  const x3=mod(lam*lam-P.x-Q.x,p);
+  const y3=mod(lam*(P.x-x3)-P.y,p);
+  return{x:x3,y:y3};
+}
+function fpScalarMul(p,a,k,P){
+  if(!Number.isInteger(k)||k<0)throw new Error("k 必須是非負整數");
+  let R=null,base=P,steps=[];
+  while(k>0){if(k&1){R=fpAdd(p,a,R,base);steps.push("加：累加器 ← "+fmtFp(R));}
+    k>>=1;if(k>0){base=fpAdd(p,a,base,base);steps.push("倍點：底 ← "+fmtFp(base));}}
+  return{result:R,steps:steps};
+}
+function fpOrder(p,a,P,maxIter){
+  if(P===null)return 1; let R=P;const cap=maxIter||100000;
+  for(let i=1;i<=cap;i++){if(R===null)return i;R=fpAdd(p,a,R,P);}
+  return null;
+}
+function fmtFp(P){return P===null?"𝒪（無窮遠點）":"("+P.x+", "+P.y+")";}
+function fmtReal(P){return P===null?"𝒪（無窮遠點）":"("+P.x.toFixed(3)+", "+P.y.toFixed(3)+")";}
+
+/* ECDSA on the toy curve y^2=x^3+2x+2 (mod 17), G=(5,1), n=19 */
+const ECDSA={p:17,a:2,b:2,G:{x:5,y:1},n:19};
+function toyHash(msg,n){let h=5381;const s=String(msg);
+  for(let i=0;i<s.length;i++)h=((h*33)^s.charCodeAt(i))>>>0;
+  return h%n;}
+function ecdsaKeygen(d){
+  if(d==null)d=1+Math.floor(Math.random()*(ECDSA.n-1));
+  if(!Number.isInteger(d)||d<1||d>=ECDSA.n)throw new Error("私鑰 d 必須在 1.."+(ECDSA.n-1));
+  return{d:d,Q:fpScalarMul(ECDSA.p,ECDSA.a,d,ECDSA.G).result};
+}
+function ecdsaSign(d,msg,k){
+  const n=ECDSA.n,e=toyHash(msg,n);
+  for(let attempt=0;attempt<200;attempt++){
+    const kk=(k!=null&&attempt===0)?k:1+Math.floor(Math.random()*(n-1));
+    if(!Number.isInteger(kk)||kk<1||kk>=n)throw new Error("k 必須在 1.."+(n-1));
+    const R=fpScalarMul(ECDSA.p,ECDSA.a,kk,ECDSA.G).result;
+    const r=mod(R.x,n); if(r===0)continue;
+    const s=mod(modInv(kk,n)*(e+d*r),n); if(s===0)continue;
+    return{r:r,s:s,e:e,k:kk,R:R};
+  }
+  throw new Error("簽章失敗：多次得到 r=0 或 s=0");
+}
+function ecdsaVerify(Q,msg,r,s){
+  const n=ECDSA.n;
+  if(!Number.isInteger(r)||!Number.isInteger(s)||r<1||r>=n||s<1||s>=n)
+    return{valid:false,reason:"r、s 必須在 1.."+(n-1)};
+  if(Q===null||!onFpCurve(ECDSA.p,ECDSA.a,ECDSA.b,Q))
+    return{valid:false,reason:"公鑰 Q 不在曲線上"};
+  const e=toyHash(msg,n),w=modInv(s,n),u1=mod(e*w,n),u2=mod(r*w,n);
+  const X=fpAdd(ECDSA.p,ECDSA.a,
+    fpScalarMul(ECDSA.p,ECDSA.a,u1,ECDSA.G).result,
+    fpScalarMul(ECDSA.p,ECDSA.a,u2,Q).result);
+  if(X===null)return{valid:false,reason:"u1·G + u2·Q = 𝒪",e:e,u1:u1,u2:u2,X:null};
+  const v=mod(X.x,n);
+  return{valid:v===r,e:e,u1:u1,u2:u2,X:X,v:v};
+}
+/* ---------- UI state ---------- */
+const state={a:-3,b:3,P:null,Q:null,
+  fp:{p:17,a:2,b:2,P:null,Q:null,points:[]},
+  keys:null,sig:null};
+const $=id=>document.getElementById(id);
+function ctx2d(cv){try{return cv.getContext("2d");}catch(e){return null;}}
+
+/* ----- real curve ----- */
+const VIEW={xmin:-6,xmax:6,ymin:-7,ymax:7};
+function drawReal(){
+  const cv=$("real-canvas"),ctx=ctx2d(cv);if(!ctx)return;
+  const W=cv.width,H=cv.height,a=state.a,b=state.b;
+  const X=x=>(x-VIEW.xmin)/(VIEW.xmax-VIEW.xmin)*W;
+  const Y=y=>H-(y-VIEW.ymin)/(VIEW.ymax-VIEW.ymin)*H;
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle="#22304a";ctx.lineWidth=1;
+  for(let gx=Math.ceil(VIEW.xmin);gx<=VIEW.xmax;gx++){ctx.beginPath();ctx.moveTo(X(gx),0);ctx.lineTo(X(gx),H);ctx.stroke();}
+  for(let gy=Math.ceil(VIEW.ymin);gy<=VIEW.ymax;gy++){ctx.beginPath();ctx.moveTo(0,Y(gy));ctx.lineTo(W,Y(gy));ctx.stroke();}
+  ctx.strokeStyle="#5b6b87";ctx.beginPath();ctx.moveTo(X(0),0);ctx.lineTo(X(0),H);ctx.moveTo(0,Y(0));ctx.lineTo(W,Y(0));ctx.stroke();
+  /* curve: sample x, draw upper/lower branches, break where y^2<0 */
+  ctx.strokeStyle="#4cc9f0";ctx.lineWidth=2.4;
+  for(const sign of[1,-1]){ctx.beginPath();let pen=false;
+    for(let i=0;i<=720;i++){const x=VIEW.xmin+(VIEW.xmax-VIEW.xmin)*i/720;
+      const y2=realY2(a,b,x);
+      if(y2<0){pen=false;continue;}
+      const y=sign*Math.sqrt(y2);
+      if(y<VIEW.ymin-1||y>VIEW.ymax+1){pen=false;continue;}
+      if(!pen){ctx.moveTo(X(x),Y(y));pen=true;}else ctx.lineTo(X(x),Y(y));}
+    ctx.stroke();}
+  const P=state.P,Q=state.Q;
+  function lineThrough(Pt,Qt,color,dash){
+    if(!Pt||!Qt)return;
+    ctx.strokeStyle=color;ctx.lineWidth=1.6;ctx.setLineDash(dash||[]);
+    if(Pt.x===Qt.x){ctx.beginPath();ctx.moveTo(X(Pt.x),0);ctx.lineTo(X(Pt.x),H);ctx.stroke();}
+    else{const m=(Qt.y-Pt.y)/(Qt.x-Pt.x);
+      ctx.beginPath();ctx.moveTo(X(VIEW.xmin),Y(Pt.y+m*(VIEW.xmin-Pt.x)));
+      ctx.lineTo(X(VIEW.xmax),Y(Pt.y+m*(VIEW.xmax-Pt.x)));ctx.stroke();}
+    ctx.setLineDash([]);
+  }
+  function tangent(Pt,color){
+    if(!Pt||Pt.y===0){if(Pt)lineThrough(Pt,{x:Pt.x,y:Pt.y+1},color);return;}
+    const m=(3*Pt.x*Pt.x+a)/(2*Pt.y);
+    ctx.strokeStyle=color;ctx.lineWidth=1.6;ctx.beginPath();
+    ctx.moveTo(X(VIEW.xmin),Y(Pt.y+m*(VIEW.xmin-Pt.x)));
+    ctx.lineTo(X(VIEW.xmax),Y(Pt.y+m*(VIEW.xmax-Pt.x)));ctx.stroke();
+  }
+  function dot(Pt,color,label){if(!Pt)return;
+    ctx.fillStyle=color;ctx.beginPath();ctx.arc(X(Pt.x),Y(Pt.y),6,0,7);ctx.fill();
+    ctx.fillStyle="#e8ecf4";ctx.font="bold 15px system-ui";ctx.fillText(label,X(Pt.x)+9,Y(Pt.y)-8);}
+  if(P&&Q){
+    const S=realAdd(a,b,P,Q);
+    if(P.x===Q.x&&P.y===Q.y)tangent(P,"#ffb347");else lineThrough(P,Q,"#ffb347");
+    if(S){const third=realNeg(S);
+      ctx.strokeStyle="#f72585";ctx.setLineDash([5,5]);ctx.lineWidth=1.4;
+      ctx.beginPath();ctx.moveTo(X(third.x),Y(third.y));ctx.lineTo(X(S.x),Y(S.y));ctx.stroke();ctx.setLineDash([]);
+      dot(third,"#9aa7bd","−(P+Q)");dot(S,"#f72585","P+Q");}
+  }
+  dot(P,"#ffb347","P");dot(Q,"#4cc9f0","Q");
+}
+function updateReal(){
+  const a=state.a,b=state.b,d=discriminant(a,b),sing=isSingular(a,b);
+  const badge=$("disc-badge");
+  badge.textContent=sing?"奇異曲線（判別式 = 0）":"非奇異曲線 ✓";
+  badge.className="badge "+(sing?"bad":"ok");
+  $("disc-text").textContent="判別式 Δ = −16(4a³+27b²) = "+d.toFixed(2)+
+    (sing?"；4a³+27b² = 0，曲線有尖點或自交點，群律失效。":"；4a³+27b² ≠ 0，點加法構成群。");
+  const P=state.P,Q=state.Q,out=$("real-out");
+  if(!P)out.textContent="點按曲線選 P。";
+  else if(!Q)out.textContent="P = "+fmtReal(P)+"；再點一次選 Q，或按「倍點 2P」。";
+  else{const S=realAdd(a,b,P,Q);
+    let lamTxt;
+    if(P.x===Q.x&&P.y===Q.y)lamTxt=P.y===0?"切線鉛直":"切線斜率 λ = (3x₁²+a)/(2y₁) = "+((3*P.x*P.x+a)/(2*P.y)).toFixed(3);
+    else if(P.x===Q.x)lamTxt="弦鉛直（Q = −P）";
+    else lamTxt="弦斜率 λ = (y₂−y₁)/(x₂−x₁) = "+((Q.y-P.y)/(Q.x-P.x)).toFixed(3);
+    out.textContent="P = "+fmtReal(P)+"\nQ = "+fmtReal(Q)+"\n"+lamTxt+
+      "\nP + Q = "+fmtReal(S)+(S?"（第三交點鏡射後）":"");}
+  drawReal();
+}
+function setRealCurve(a,b){state.a=a;state.b=b;state.P=null;state.Q=null;
+  $("ra").value=a;$("rb").value=b;$("ra-r").value=a;$("rb-r").value=b;updateReal();}
+function snapToCurve(cx,cy){
+  /* search x near click for the curve point closest to the click (in view coords) */
+  let best=null,bd=1e18;
+  for(let i=0;i<=1200;i++){const x=VIEW.xmin+(VIEW.xmax-VIEW.xmin)*i/1200;
+    const y2=realY2(state.a,state.b,x);if(y2<0)continue;
+    for(const s of[1,-1]){const y=s*Math.sqrt(y2);
+      const dd=(x-cx)*(x-cx)+(y-cy)*(y-cy);
+      if(dd<bd){bd=dd;best={x:x,y:y};}}}
+  return best;
+}
+$("real-canvas").addEventListener("click",ev=>{
+  const cv=$("real-canvas"),r=cv.getBoundingClientRect();
+  const cx=VIEW.xmin+(ev.clientX-r.left)/r.width*(VIEW.xmax-VIEW.xmin);
+  const cy=VIEW.ymax-(ev.clientY-r.top)/r.height*(VIEW.ymax-VIEW.ymin);
+  const pt=snapToCurve(cx,cy);if(!pt)return;
+  if(!state.P||(state.P&&state.Q)){state.P=pt;state.Q=null;}
+  else state.Q=pt;
+  updateReal();
+});
+for(const[id,rid,key]of[["ra","ra-r","a"],["rb","rb-r","b"]]){
+  $(id).addEventListener("input",()=>{const v=parseFloat($(id).value);
+    if(isFinite(v)){state[key]=v;$(rid).value=v;state.P=null;state.Q=null;updateReal();}});
+  $(rid).addEventListener("input",()=>{const v=parseFloat($(rid).value);
+    state[key]=v;$(id).value=v;state.P=null;state.Q=null;updateReal();});
+}
+$("btn-double").addEventListener("click",()=>{if(state.P){state.Q={x:state.P.x,y:state.P.y};updateReal();}});
+$("btn-neg").addEventListener("click",()=>{if(state.P){state.Q=realNeg(state.P);updateReal();}});
+$("btn-clear-real").addEventListener("click",()=>{state.P=null;state.Q=null;updateReal();});
+
+/* ----- finite field ----- */
+function drawFp(){
+  const cv=$("fp-canvas"),ctx=ctx2d(cv);if(!ctx)return;
+  const f=state.fp,p=f.p,W=cv.width,H=cv.height,pad=34;
+  const X=x=>pad+(p===1?0.5:x/(p-1))*(W-2*pad);
+  const Y=y=>H-pad-(p===1?0.5:y/(p-1))*(H-2*pad);
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle="#22304a";ctx.lineWidth=1;
+  const step=p>40?Math.ceil(p/20):1;
+  for(let i=0;i<p;i+=step){ctx.beginPath();ctx.moveTo(X(i),pad);ctx.lineTo(X(i),H-pad);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(pad,Y(i));ctx.lineTo(W-pad,Y(i));ctx.stroke();}
+  ctx.fillStyle="#9aa7bd";ctx.font="12px system-ui";
+  ctx.fillText("x →",W-pad-24,H-10);ctx.fillText("y ↑",6,pad-8);
+  const S=(f.P&&f.Q)?fpAdd(p,f.a,f.P,f.Q):null;
+  const rad=p>60?2.5:p>30?4:6;
+  for(const pt of f.points){
+    let color="#8fa3c4",r=rad;
+    if(S&&pt.x===S.x&&pt.y===S.y){color="#f72585";r=rad+3;}
+    if(f.Q&&pt.x===f.Q.x&&pt.y===f.Q.y){color="#4cc9f0";r=rad+3;}
+    if(f.P&&pt.x===f.P.x&&pt.y===f.P.y){color="#ffb347";r=rad+3;}
+    ctx.fillStyle=color;ctx.beginPath();ctx.arc(X(pt.x),Y(pt.y),r,0,7);ctx.fill();}
+  ctx.fillStyle="#e8ecf4";ctx.font="bold 14px system-ui";
+  if(f.P)ctx.fillText("P",X(f.P.x)+8,Y(f.P.y)-8);
+  if(f.Q)ctx.fillText("Q",X(f.Q.x)+8,Y(f.Q.y)-8);
+  if(S)ctx.fillText("P+Q",X(S.x)+8,Y(S.y)-8);
+}
+function updateFp(msg){
+  const f=state.fp,sing=mod(4*f.a*f.a*f.a+27*f.b*f.b,f.p)===0;
+  const badge=$("fp-badge");
+  badge.textContent=sing?"奇異（4a³+27b² ≡ 0 mod p）":"非奇異 ✓";
+  badge.className="badge "+(sing?"bad":"ok");
+  $("fp-count").textContent="y² ≡ x³ + "+f.a+"x + "+f.b+" (mod "+f.p+")：仿射點 "+
+    f.points.length+" 個，加上 𝒪 共 "+(f.points.length+1)+" 個點（群階）。";
+  if(msg!=null)$("fp-out").textContent=msg;
+  else if(!f.P)$("fp-out").textContent="點按格點選 P。";
+  else if(!f.Q)$("fp-out").textContent="P = "+fmtFp(f.P)+"（階 "+fpOrder(f.p,f.a,f.P)+"）；再選 Q，或計算 k·P。";
+  else $("fp-out").textContent="P = "+fmtFp(f.P)+"\nQ = "+fmtFp(f.Q)+
+    "\nP + Q = "+fmtFp(fpAdd(f.p,f.a,f.P,f.Q))+"\n−P = "+fmtFp(fpNeg(f.p,f.P));
+  drawFp();
+}
+function setFp(p,a,b){
+  if(!isPrime(p))throw new Error(p+" 不是質數，F_p 需要 p 為質數");
+  if(p>997)throw new Error("為保持格點可讀，p 上限 997");
+  state.fp={p:p,a:mod(a,p),b:mod(b,p),P:null,Q:null,points:fpPoints(p,a,b)};
+  $("fp-p").value=p;$("fp-a").value=state.fp.a;$("fp-b").value=state.fp.b;
+  updateFp();
+}
+$("btn-fp-apply").addEventListener("click",()=>{
+  try{setFp(parseInt($("fp-p").value,10),parseInt($("fp-a").value,10)||0,parseInt($("fp-b").value,10)||0);}
+  catch(e){$("fp-out").textContent="錯誤："+e.message;}
+});
+$("fp-canvas").addEventListener("click",ev=>{
+  const f=state.fp,cv=$("fp-canvas"),r=cv.getBoundingClientRect(),pad=34;
+  const fx=(ev.clientX-r.left)/r.width*cv.width,fy=(ev.clientY-r.top)/r.height*cv.height;
+  const gx=Math.round((fx-pad)/(cv.width-2*pad)*(f.p-1));
+  const gy=Math.round((cv.height-pad-fy)/(cv.height-2*pad)*(f.p-1));
+  const pt=f.points.find(q=>Math.abs(q.x-gx)<=Math.max(0,Math.round(f.p/40))&&q.y===gy)
+        ||f.points.find(q=>q.x===gx&&Math.abs(q.y-gy)<=Math.max(0,Math.round(f.p/40)));
+  if(!pt){updateFp("("+gx+", "+gy+") 不在曲線上，請點灰色格點。");return;}
+  if(!f.P||(f.P&&f.Q)){f.P=pt;f.Q=null;}else f.Q=pt;
+  updateFp();
+});
+$("btn-fp-mul").addEventListener("click",()=>{
+  const f=state.fp;if(!f.P){updateFp("先選 P。");return;}
+  const k=parseInt($("fp-k").value,10);
+  try{const{result,steps}=fpScalarMul(f.p,f.a,k,f.P);
+    updateFp(k+"·P = "+fmtFp(result)+"\n（P = "+fmtFp(f.P)+"，double-and-add 共 "+steps.length+" 步）\n"+steps.join("\n"));}
+  catch(e){updateFp("錯誤："+e.message);}
+});
+$("btn-fp-order").addEventListener("click",()=>{
+  const f=state.fp;if(!f.P){updateFp("先選 P。");return;}
+  updateFp("P = "+fmtFp(f.P)+" 的階 = "+fpOrder(f.p,f.a,f.P)+"（最小的正整數 m 使 m·P = 𝒪）。");
+});
+
+/* ----- ECDSA UI ----- */
+$("btn-keygen").addEventListener("click",()=>{
+  state.keys=ecdsaKeygen();state.sig=null;
+  $("key-out").textContent="私鑰 d = "+state.keys.d+"（真實系統絕不可公開！）　公鑰 Q = d·G = "+fmtFp(state.keys.Q);
+  $("ecdsa-out").textContent="金鑰已產生。輸入訊息後按「簽章」。";
+});
+$("btn-sign").addEventListener("click",()=>{
+  if(!state.keys){$("ecdsa-out").textContent="先產生金鑰對。";return;}
+  const msg=$("msg").value;
+  state.sig=ecdsaSign(state.keys.d,msg);
+  const s=state.sig;
+  $("ecdsa-out").textContent="訊息：「"+msg+"」\n教學雜湊 e = H(m) mod 19 = "+s.e+
+    "\n隨機 k = "+s.k+"，R = k·G = "+fmtFp(s.R)+"\nr = R.x mod 19 = "+s.r+
+    "\ns = k⁻¹(e + d·r) mod 19 = "+s.s+"\n簽章 (r, s) = ("+s.r+", "+s.s+")";
+});
+function doVerify(msg,label){
+  if(!state.keys||!state.sig){$("ecdsa-out").textContent="先產生金鑰並簽章。";return;}
+  const v=ecdsaVerify(state.keys.Q,msg,state.sig.r,state.sig.s);
+  $("ecdsa-out").textContent=label+"：「"+msg+"」\ne = "+v.e+"，w = s⁻¹ = "+modInv(state.sig.s,ECDSA.n)+
+    "，u1 = e·w = "+v.u1+"，u2 = r·w = "+v.u2+
+    "\nX = u1·G + u2·Q = "+fmtFp(v.X)+"\nX.x mod 19 = "+v.v+"，r = "+state.sig.r+
+    "\n結果："+(v.valid?"✓ 簽章有效":"✗ 簽章無效");
+}
+$("btn-verify").addEventListener("click",()=>doVerify($("msg").value,"驗證訊息"));
+$("btn-tamper").addEventListener("click",()=>doVerify($("msg").value+"（竄改）","竄改後訊息"));
+
+setRealCurve(-3,3);
+setFp(17,2,2);
+
+window.__app={state:state,isPrime:isPrime,mod:mod,modInv:modInv,
+  discriminant:discriminant,isSingular:isSingular,onRealCurve:onRealCurve,
+  realAdd:realAdd,realDouble:realDouble,realNeg:realNeg,realY2:realY2,
+  fpPoints:fpPoints,onFpCurve:onFpCurve,fpAdd:fpAdd,fpNeg:fpNeg,
+  fpScalarMul:fpScalarMul,fpOrder:fpOrder,
+  ECDSA:ECDSA,toyHash:toyHash,ecdsaKeygen:ecdsaKeygen,
+  ecdsaSign:ecdsaSign,ecdsaVerify:ecdsaVerify,
+  setRealCurve:setRealCurve,setFp:setFp,snapToCurve:snapToCurve};
+</script>
+</body>
+</html>
